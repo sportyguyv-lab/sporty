@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homework Planner — PWA</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f172a">
+<link rel="icon" href="icons/icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  html,body,#root{height:100%} body{background:#0f172a;color:#e5e7eb;margin:0}
+  .card{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);border-radius:14px}
+  .btn{border-radius:12px;font-weight:700}
+  .btn-good{background:#34d399;color:#0b1325}
+  .input{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:.5rem .7rem}
+  select.input{background:#0b1325;color:#e5e7eb;border-color:rgba(255,255,255,.24)}
+  .pill{padding:.125rem .5rem;border-radius:999px;font-size:.75rem;font-weight:700}
+  *{min-width:0}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+// Register the service worker for offline & install
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./service-worker.js')
+      .catch(err => console.log('SW registration failed', err));
+  });
+}
+</script>
+
+<script type="text/babel">
+const {useEffect,useMemo,useRef,useState} = React;
+
+// ---- Storage & Types ----
+const KEY="hw_planner_pwa_v1";
+const TYPES=[{id:"homework",label:"Homework"},{id:"test",label:"Test"},{id:"project",label:"Project"}];
+
+const newClass=()=>({id:crypto.randomUUID(),name:"New Class",color:randPastel(),credits:1,simple:{homework:2,test:3,project:2},assignments:[],sessions:[]});
+const newAssign=(cid)=>({id:crypto.randomUUID(),classId:cid,title:"",type:"homework",due:todayISO(),pointsPossible:100,pointsEarned:null,done:false,notes:""});
+const newSession=(cid)=>({id:crypto.randomUUID(),classId:cid,title:"Study Session",assignmentId:null,start:nowLocalISO(),durationMin:60,notes:""});
+
+const load=()=>{try{const r=localStorage.getItem(KEY);if(!r) return{classes:[newClass()]};const s=JSON.parse(r);
+  for(const c of s.classes||[]){c.credits??=1;c.simple??={homework:2,test:3,project:2};c.assignments??=[];c.sessions??=[];
+    for(const a of c.assignments){if(a.pointsEarned===undefined)a.pointsEarned=null;if(a.done===undefined)a.done=false;}}
+  return s;}catch{return{classes:[newClass()]}}};
+const save=(s)=>localStorage.setItem(KEY,JSON.stringify(s));
+
+// ---- Utils ----
+const todayISO=()=>{const d=new Date();d.setHours(0,0,0,0);return d.toISOString().slice(0,10)};
+const nowLocalISO=()=>{const d=new Date();d.setSeconds(0,0);const p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`};
+const randPastel=()=>`hsl(${Math.floor(Math.random()*360)} 85% 85%)`;
+const fmt1=(n)=>Number.isFinite(n)?n.toFixed(1):"–";
+const toHex=(css)=>{if(!css)return"#fff";if(css[0]==="#")return css;const m=css.match(/hsl\((\d+)\s+(\d+)%\s+(\d+)%\)/);if(!m)return"#fff";let[h,s,l]=[+m[1],+m[2]/100,+m[3]/100];const c=(1-Math.abs(2*l-1))*s,x=c*(1-Math.abs((h/60)%2-1)),m0=l-c/2;let r=0,g=0,b=0;
+  if(h<60)[r,g,b]=[c,x,0];else if(h<120)[r,g,b]=[x,c,0];else if(h<180)[r,g,b]=[0,c,x];else if(h<240)[r,g,b]=[0,x,c];else if(h<300)[r,g,b]=[x,0,c];else[r,g,b]=[c,0,x];
+  const h2=v=>Math.round((v+m0)*255).toString(16).padStart(2,"0");return`#${h2(r)}${h2(g)}${h2(b)}`};
+
+// ---- Grading ----
+const simpleToW=(s)=>{const t=Math.max(1,(s.homework||0)+(s.test||0)+(s.project||0));return{homework:100*(s.homework||0)/t,test:100*(s.test||0)/t,project:100*(s.project||0)/t}};
+function classGrade(cls){
+  const buckets={homework:{e:0,p:0},test:{e:0,p:0},project:{e:0,p:0}};
+  for(const a of cls.assignments){if(a.pointsEarned==null||a.pointsPossible<=0)continue;const b=buckets[a.type];if(!b)continue;b.e+=a.pointsEarned;b.p+=a.pointsPossible;}
+  const cat={}; for(const k of Object.keys(buckets)){const b=buckets[k];cat[k]=b.p>0?(b.e/b.p)*100:null;}
+  const w=simpleToW(cls.simple||{homework:2,test:3,project:2}); let g=0,ws=0; for(const k of Object.keys(w)){const wk=w[k]/100; if(cat[k]!=null){g+=cat[k]*wk;ws+=wk;}}
+  return {grade: ws>0?g:null, cat, w};
+}
+const overall=(classes)=>{let a=0,w=0;for(const c of classes){const cg=classGrade(c).grade, cw=Number(c.credits||1); if(cg!=null&&cw>0){a+=cg*cw;w+=cw;}} return w>0? a/w : null};
+
+// ---- UI helpers ----
+const Num=({value,onChange,min=0,step=1,className=""})=>(
+  <input type="number" value={value??""} min={min} step={step}
+    onChange={e=>onChange(e.target.value===""?null:Number(e.target.value))}
+    className={`input bg-white text-slate-900 ${className}`} />
+);
+const Pill=({children,className=""})=><span className={`pill ${className}`}>{children}</span>;
+const WeightRow=({label,value,onChange})=>{
+  const opts=[{v:1,n:"Small"},{v:2,n:"Medium"},{v:3,n:"Big"}];
+  return <div className="flex items-center justify-between mb-2">
+    <div className="text-sm">{label}</div>
+    <div className="flex gap-1">
+      {opts.map(o=>(<button key={o.v} onClick={()=>onChange(o.v)}
+        className={`px-2 py-1 rounded-lg text-sm ${value===o.v?"btn btn-good":"input text-white/90 bg-white/10"}`}>{o.n}</button>))}
+    </div>
+  </div>;
+};
+
+// ---- App ----
+function App(){
+  const [state,setState]=React.useState(load);
+  const [sel,setSel]=React.useState(()=>state.classes?.[0]?.id||null);
+  const cls=useMemo(()=>state.classes.find(c=>c.id===sel)||null,[state,sel]);
+  useEffect(()=>save(state),[state]);
+  const ov=useMemo(()=>overall(state.classes),[state]);
+
+  const addClass=()=>{const c=newClass(); setState(s=>({...s,classes:[...s.classes,c]})); setSel(c.id);};
+  const updClass=(id,patch)=>setState(s=>({...s,classes:s.classes.map(c=>c.id===id?{...c,...patch}:c)}));
+  const delClass=(id)=>{setState(s=>({...s,classes:s.classes.filter(c=>c.id!==id)})); if(id===sel) setSel(state.classes.find(c=>c.id!==id)?.id||null);};
+  const dupClass=(id)=>{const src=state.classes.find(c=>c.id===id); if(!src)return; const copy=JSON.parse(JSON.stringify(src)); copy.id=crypto.randomUUID(); copy.name=src.name+" (Copy)"; setState(s=>({...s,classes:[...s.classes,copy]}));};
+
+  const addA=(cid)=>{const a=newAssign(cid); setState(s=>({...s,classes:s.classes.map(c=>c.id===cid?{...c,assignments:[a,...c.assignments]}:c)}));};
+  const updA=(cid,aid,patch)=>setState(s=>({...s,classes:s.classes.map(c=>c.id===cid?{...c,assignments:c.assignments.map(a=>a.id===aid?{...a,...patch}:a)}:c)}));
+  const delA=(cid,aid)=>setState(s=>({...s,classes:s.classes.map(c=>c.id===cid?{...c,assignments:c.assignments.filter(a=>a.id!==aid)}:c)}));
+
+  const file=React.useRef(null);
+  const exportJSON=()=>{const blob=new Blob([JSON.stringify(state,null,2)],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=`homework_planner_${new Date().toISOString().slice(0,10)}.json`;a.click();URL.revokeObjectURL(url);};
+  const importJSON=(f)=>{const r=new FileReader();r.onload=e=>{try{const d=JSON.parse(String(e.target?.result||"{}"));if(!d||!Array.isArray(d.classes))throw new Error("Invalid file");setState(d);setSel(d.classes[0]?.id||null);}catch(err){alert("Import failed: "+err.message);}};r.readAsText(f);};
+
+  return <div className="h-full grid grid-cols-12">
+    <aside className="col-span-3 xl:col-span-2 p-3 border-r border-white/10 overflow-y-auto">
+      <div className="flex items-center justify-between mb-2">
+        <div className="text-sm opacity-80">Classes</div>
+        <button onClick={addClass} className="btn btn-good px-2 py-1 text-xs">Add</button>
+      </div>
+      <ul className="space-y-2">
+        {state.classes.map(c=>{const cg=classGrade(c).grade; const active=sel===c.id; return (
+          <li key={c.id} className={`p-2 rounded-xl border ${active?"bg-white/10 border-white/20":"bg-white/5 border-white/10"}`}>
+            <div className="flex items-center gap-2">
+              <div className="w-3 h-3 rounded-full" style={{background:c.color}}></div>
+              <button onClick={()=>setSel(c.id)} className="flex-1 text-left font-medium truncate">{c.name}</button>
+              <Pill className={`${cg==null?"bg-white/10":"bg-emerald-400 text-slate-900"}`}>{cg==null?"–":`${fmt1(cg)}%`}</Pill>
+            </div>
+            <div className="mt-2 flex gap-2 text-[11px] opacity-80">
+              <button onClick={()=>dupClass(c.id)} className="px-2 py-1 rounded bg-white/10">Duplicate</button>
+              <button onClick={()=>delClass(c.id)} className="px-2 py-1 rounded bg-white/10">Delete</button>
+            </div>
+          </li>
+        );})}
+      </ul>
+
+      <div className="mt-4 card p-2 text-xs space-y-2">
+        <div className="font-semibold">Settings</div>
+        <div className="flex items-center gap-2">
+          <button onClick={exportJSON} className="px-2 py-1 rounded bg-white text-slate-900 font-semibold">Export</button>
+          <button onClick={()=>file.current?.click()} className="px-2 py-1 rounded bg-white/10">Import…</button>
+          <input ref={file} type="file" accept="application/json" className="hidden" onChange={e=>e.target.files?.[0]&&importJSON(e.target.files[0])} />
+        </div>
+      </div>
+    </aside>
+
+    <main className="col-span-9 xl:col-span-10 p-4 overflow-y-auto">
+      <header className="flex flex-wrap items-center gap-3 justify-between mb-3">
+        <div>
+          <h1 className="text-xl font-extrabold tracking-tight">Homework Planner</h1>
+          <div className="text-sm opacity-80">Small • Medium • Big — you choose how much each part counts.</div>
+        </div>
+        <div className="text-right">
+          <div className="text-xs opacity-80">Overall</div>
+          <div className="text-2xl font-black">{(function(){const v=overall(state.classes);return v==null?"–":`${fmt1(v)}%`;})()}</div>
+        </div>
+      </header>
+
+      {cls ? <ClassEditor cls={cls} onUpdate={p=>updClass(cls.id,p)} onAdd={()=>addA(cls.id)} onUpdA={(aid,p)=>updA(cls.id,aid,p)} onDelA={(aid)=>delA(cls.id,aid)} /> :
+        <div className="card p-6 text-center text-sm">No class selected. Add a class to begin.</div>}
+    </main>
+  </div>;
+}
+
+function ClassEditor({cls,onUpdate,onAdd,onUpdA,onDelA}){
+  const [tab,setTab]=React.useState("assignments");
+  const {grade,cat,w}=React.useMemo(()=>classGrade(cls),[cls]);
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3">
+      <input value={cls.name} onChange={e=>onUpdate({name:e.target.value})} className="input" />
+      <div className="flex items-center gap-2 text-sm">
+        <span className="opacity-80">Class Weight</span>
+        <Num value={cls.credits} onChange={v=>onUpdate({credits:Math.max(0,v??0)})} step={0.5} className="w-20" />
+        <span className="opacity-60">(for overall)</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="opacity-80 text-sm">Color</span>
+        <input type="color" value={toHex(cls.color)} onChange={e=>onUpdate({color:e.target.value})} />
+      </div>
+      <div className="ml-auto flex items-center gap-2">
+        <div className="text-sm opacity-80">Class Grade</div>
+        <Pill className={`${grade==null?"bg-white/10":"bg-emerald-400 text-slate-900"}`}>{grade==null?"–":`${fmt1(grade)}%`}</Pill>
+      </div>
+    </div>
+
+    <div className="flex gap-2 bg-white/10 rounded-xl p-1 w-fit">
+      {[{id:"assignments",label:"Assignments"},{id:"weights",label:"How it counts"},{id:"schedule",label:"Schedule"},{id:"grades",label:"Grades"}].map(t=>
+        <button key={t.id} onClick={()=>setTab(t.id)} className={`px-3 py-1.5 rounded-lg text-sm font-medium ${tab===t.id?"bg-white text-slate-900":"text-slate-200 hover:text-white"}`}>{t.label}</button>
+      )}
+    </div>
+
+    {tab==="assignments" && <section className="space-y-3">
+      <div className="flex items-center justify-between">
+        <div className="text-sm opacity-80">Assignments for {cls.name}</div>
+        <button onClick={onAdd} className="btn btn-good px-3 py-1.5">Add Assignment</button>
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        {cls.assignments.map(a=><Assignment key={a.id} a={a} onChange={(p)=>onUpdA(a.id,p)} onDelete={()=>onDelA(a.id)} />)}
+        {cls.assignments.length===0 && <div className="card p-6 text-center text-sm opacity-80">No assignments yet. Click <b>Add Assignment</b>.</div>}
+      </div>
+    </section>}
+
+    {tab==="weights" && <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="card p-4">
+        <div className="font-semibold mb-2">How much does each part count?</div>
+        {TYPES.map(t=><WeightRow key={t.id} label={t.label} value={cls.simple?.[t.id]??2} onChange={v=>onUpdate({simple:{...cls.simple,[t.id]:v}})} />)}
+        <div className="text-xs opacity-70 mt-2">Small = counts a little • Big = counts a lot. No math needed.</div>
+      </div>
+      <div className="card p-4">
+        <div className="font-semibold mb-2">What this means (today)</div>
+        <ul className="space-y-2 text-sm">
+          {TYPES.map(t=><li key={t.id} className="flex items-center justify-between"><span>{t.label}</span><span className="opacity-80">weight {Math.round(w[t.id]||0)}%</span></li>)}
+        </ul>
+      </div>
+    </section>}
+
+    {tab==="schedule" && <section className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+      <div className="xl:col-span-2 card p-4">
+        <div className="flex items-center justify-between mb-2">
+          <div className="font-semibold">Study Sessions</div>
+          <button onClick={()=>onUpdate({sessions:[newSession(cls.id),...(cls.sessions||[])]})} className="btn btn-good px-3 py-1.5">Add Session</button>
+        </div>
+        <SessionList cls={cls} onChange={(sid,p)=>onUpdate({sessions:(cls.sessions||[]).map(s=>s.id===sid?{...s,...p}:s)})} onDelete={(sid)=>onUpdate({sessions:(cls.sessions||[]).filter(s=>s.id!==sid)})} />
+      </div>
+      <div className="card p-4">
+        <div className="font-semibold mb-2">Due Dates (Agenda)</div>
+        <Agenda cls={cls} />
+      </div>
+    </section>}
+
+    {tab==="grades" && <section className="grid grid-cols-1 xl:grid-cols-3 gap-3">
+      <div className="xl:col-span-2 card p-4">
+        <div className="font-semibold mb-2">Due Soon</div>
+        <DueSoon cls={cls} />
+      </div>
+      <div className="card p-4">
+        <div className="font-semibold mb-2">Summary</div>
+        <div className="text-sm space-y-1">
+          <div><span className="opacity-80">Total assignments:</span> {cls.assignments.length}</div>
+          <div><span className="opacity-80">Completed:</span> {cls.assignments.filter(a=>a.done).length}</div>
+          <div><span className="opacity-80">Graded:</span> {cls.assignments.filter(a=>a.pointsEarned!=null).length}</div>
+          <div><span className="opacity-80">Class grade:</span> {grade==null?"–":`${fmt1(grade)}%`}</div>
+        </div>
+      </div>
+    </section>}
+  </div>;
+}
+
+function Assignment({a,onChange,onDelete}){
+  const late=a.due && new Date(a.due)<new Date(todayISO()) && !a.done;
+  const percent=a.pointsEarned!=null && a.pointsPossible>0 ? (a.pointsEarned/a.pointsPossible)*100 : null;
+  return <div className={`p-4 rounded-2xl border ${late?"border-rose-400/60 bg-rose-400/5":"border-white/10 bg-white/5"}`}>
+    <div className="flex flex-wrap items-center gap-2">
+      <input value={a.title} onChange={e=>onChange({title:e.target.value})} placeholder="Assignment title" className="flex-1 input" />
+      <select value={a.type} onChange={e=>onChange({type:e.target.value})} className="input bg-slate-800 text-slate-100 border border-white/20 focus:outline-none">
+        {TYPES.map(t=><option key={t.id} value={t.id}>{t.label}</option>)}
+      </select>
+      <input type="date" value={a.due} onChange={e=>onChange({due:e.target.value})} className="input" />
+    </div>
+    <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-2 items-end">
+      <div><div className="text-xs opacity-70 mb-1">Points Earned</div><Num value={a.pointsEarned} onChange={v=>onChange({pointsEarned:v})} /></div>
+      <div><div className="text-xs opacity-70 mb-1">Points Possible</div><Num value={a.pointsPossible} onChange={v=>onChange({pointsPossible:Math.max(0,v??0)})} /></div>
+      <div className="text-sm"><div className="opacity-70">Percent</div><div className="text-lg font-bold">{percent==null?"–":`${fmt1(percent)}%`}</div></div>
+      <div className="flex items-center gap-2 justify-end">
+        <label className="text-sm flex items-center gap-2"><input type="checkbox" className="accent-emerald-400" checked={a.done} onChange={e=>onChange({done:e.target.checked})}/>Done</label>
+        <button onClick={onDelete} className="px-3 py-2 rounded-lg bg-white/10 border border-white/10 text-sm">Delete</button>
+      </div>
+    </div>
+    <textarea value={a.notes} onChange={e=>onChange({notes:e.target.value})} placeholder="Notes…" className="mt-3 w-full min-h-[64px] input"></textarea>
+  </div>;
+}
+
+function SessionList({cls,onChange,onDelete}){
+  const list=React.useMemo(()=>[...(cls.sessions||[])].sort((a,b)=> (a.start||'').localeCompare(b.start||'')),[cls.sessions]);
+  if(list.length===0)return <div className="text-sm opacity-80">No sessions yet. Add one to block time to work.</div>;
+  return <div className="space-y-2">
+    {list.map(s=>(<div key={s.id} className="p-3 card">
+      <div className="grid grid-cols-1 md:grid-cols-5 gap-2 items-center">
+        <input value={s.title} onChange={e=>onChange(s.id,{title:e.target.value})} className="input md:col-span-2" />
+        <select value={s.assignmentId||""} onChange={e=>onChange(s.id,{assignmentId:e.target.value||null})} className="input bg-slate-800 text-slate-100 border border-white/20">
+          <option value="">(No assignment link)</option>
+          {cls.assignments.map(a=><option key={a.id} value={a.id}>{a.title||"Untitled"}</option>)}
+        </select>
+        <input type="datetime-local" value={s.start} onChange={e=>onChange(s.id,{start:e.target.value})} className="input" />
+        <div className="flex items-center gap-2"><Num value={s.durationMin} onChange={v=>onChange(s.id,{durationMin:Math.max(15,v??0)})} step={15} className="w-24"/><span className="text-sm opacity-80">min</span></div>
+        <div className="flex justify-end"><button onClick={()=>onDelete(s.id)} className="px-3 py-2 rounded-lg bg-white/10 border border-white/10 text-sm">Delete</button></div>
+      </div>
+      <textarea value={s.notes} onChange={e=>onChange(s.id,{notes:e.target.value})} placeholder="Notes…" className="mt-2 w-full min-h-[48px] input"></textarea>
+    </div>))}
+  </div>;
+}
+
+function Agenda({cls}){
+  const items=React.useMemo(()=>{
+    const due=cls.assignments.map(a=>({kind:"due",id:a.id,when:a.due?`${a.due}T00:00`:"",label:`Due: ${a.title||"Untitled"} (${TYPES.find(t=>t.id===a.type)?.label||a.type})`}));
+    const sessions=(cls.sessions||[]).map(s=>({kind:"session",id:s.id,when:s.start,label:`Session: ${s.title}`}));
+    return [...due,...sessions].filter(x=>x.when).sort((a,b)=>a.when.localeCompare(b.when)).slice(0,30);
+  },[cls.assignments,cls.sessions]);
+  if(items.length===0)return <div className="text-sm opacity-80">No upcoming items.</div>;
+  return <div className="space-y-2 max-h[420px] overflow-auto pr-1">
+    {items.map(it=>{const d=new Date(it.when);const date=d.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"});
+      const time=it.kind==="due"?"—":d.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"});
+      return <div key={`${it.kind}-${it.id}`} className="p-2 card flex items-center justify-between">
+        <div className="text-sm"><span className={`mr-2 text-xs px-2 py-0.5 rounded-full ${it.kind==="due"?"bg-amber-300 text-slate-900":"bg-emerald-400 text-slate-900"}`}>{it.kind==="due"?"Due":"Study"}</span>{it.label}</div>
+        <div className="text-xs opacity-80">{date} {time}</div>
+      </div>;
+    })}
+  </div>;
+}
+
+function DueSoon({cls}){
+  const items=React.useMemo(()=>[...cls.assignments].filter(a=>!a.done).sort((a,b)=>(a.due||"").localeCompare(b.due||"")).slice(0,10),[cls]);
+  if(items.length===0)return <div className="text-sm opacity-80">No upcoming assignments.</div>;
+  return <div className="overflow-x-auto">
+    <table className="w-full text-sm">
+      <thead className="text-left opacity-70"><tr><th className="py-2 pr-3">Title</th><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Due</th><th className="py-2 pr-3 text-right">Graded</th></tr></thead>
+      <tbody>{items.map(a=>(<tr key={a.id} className="border-t border-white/10">
+        <td className="py-2 pr-3">{a.title||<span className="opacity-60">Untitled</span>}</td>
+        <td className="py-2 pr-3">{TYPES.find(t=>t.id===a.type)?.label}</td>
+        <td className="py-2 pr-3">{a.due||"–"}</td>
+        <td className="py-2 pr-3 text-right">{a.pointsEarned!=null?`${fmt1((a.pointsEarned/a.pointsPossible)*100)}%`:"–"}</td>
+      </tr>))}</tbody>
+    </table>
+  </div>;
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
